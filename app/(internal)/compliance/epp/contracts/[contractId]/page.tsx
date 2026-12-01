@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { supabase, getUser, formatDate, formatCurrency, formatPct } from "@/lib/supabase";
@@ -30,7 +30,7 @@ interface Attachment {
 
 export default function EppContractDetail() {
   const { contractId } = useParams<{ contractId: string }>();
-  const [user, setUser] = useState<User | null>(null);
+  const [user] = useState<User | null>(() => getUser());
   const [contract, setContract] = useState<Contract | null>(null);
   const [cycleRows, setCycleRows] = useState<EppCycleRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,14 +40,7 @@ export default function EppContractDetail() {
   const [savingCycle, setSavingCycle] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
-  useEffect(() => {
-    const u = getUser();
-    setUser(u);
-    loadData();
-  }, [contractId]);
-
-  async function loadData() {
-    setLoading(true);
+  const loadData = useCallback(async () => {
     const { data: c } = await supabase.from("contracts").select("*").eq("id", contractId).single();
     setContract(c);
 
@@ -74,7 +67,13 @@ export default function EppContractDetail() {
       .order("slot_number", { ascending: true });
     setAttachments((docs as Attachment[]) || []);
     setLoading(false);
-  }
+  }, [contractId]);
+
+  useEffect(() => {
+    // Load external contract data when the route parameter changes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadData();
+  }, [loadData]);
 
   async function approveEpp(eppCycleId: string, currentStatus: string, approve: boolean) {
     if (!user) return;
@@ -110,7 +109,7 @@ export default function EppContractDetail() {
             contractId,
             contractNumber: contract.contract_number,
             supplierName: contract.supplier_name,
-            supplierEmail: (contract as any).supplier_contact_email ?? "",
+            supplierEmail: (contract as Contract & { supplier_contact_email?: string }).supplier_contact_email ?? "",
             contractOfficer: contract.contract_officer,
             contractOfficerEmail: contract.contract_officer_email ?? "",
             newStatus: nextStatus,
@@ -128,7 +127,7 @@ export default function EppContractDetail() {
     e.preventDefault();
     if (!cycleForm.name) return;
     setSavingCycle(true);
-    const { error } = await supabase.from("contract_cycles").insert({
+    const { data: insertedCycle, error } = await supabase.from("contract_cycles").insert({
       contract_id: contractId,
       name: cycleForm.name,
       fiscal_year: cycleForm.fiscal_year || null,
@@ -137,13 +136,21 @@ export default function EppContractDetail() {
       goals: cycleForm.goals || null,
       status: "new_contract",
       supplier_status: "pending",
-    });
-    if (error) {
-      setMsg({ type: "error", text: "Failed to create cycle." });
+    }).select("id").single();
+    if (error || !insertedCycle) {
+      setMsg({ type: "error", text: `Failed to create cycle: ${error?.message ?? "Unknown error"}` });
     } else {
-      setMsg({ type: "success", text: "Reporting cycle created." });
-      setShowAddCycle(false);
-      setCycleForm({ name: "", fiscal_year: "", start_date: "", end_date: "", goals: "" });
+      const { error: eppError } = await supabase.from("epp_contract_cycles").insert({
+        contract_cycle_id: insertedCycle.id,
+        epp_status: "new_contract",
+      });
+      if (eppError) {
+        setMsg({ type: "error", text: `Reporting cycle created, but EPP status setup failed: ${eppError.message}` });
+      } else {
+        setMsg({ type: "success", text: "Reporting cycle created in New Contract status. Use Open for Reporting from the contract list when it is ready." });
+        setShowAddCycle(false);
+        setCycleForm({ name: "", fiscal_year: "", start_date: "", end_date: "", goals: "" });
+      }
       await loadData();
     }
     setSavingCycle(false);

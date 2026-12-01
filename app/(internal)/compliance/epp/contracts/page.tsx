@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import Link from "next/link";
-import { supabase, getUser, formatDate, formatCurrency } from "@/lib/supabase";
+import { supabase, getUser, formatCurrency } from "@/lib/supabase";
 import StatusBadge from "@/components/ui/StatusBadge";
 import type { Contract, ContractCycle, EppContractCycle } from "@/lib/types";
 
@@ -121,8 +121,6 @@ function SupplierSearch({ value, onSelect }: { value: string; onSelect: (s: Supp
   const [loading, setLoading] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => { setQuery(value); }, [value]);
-
   const search = useCallback((q: string) => {
     if (!q.trim()) { setResults([]); setOpen(false); return; }
     setLoading(true);
@@ -178,8 +176,6 @@ function COSearch({ value, onSelect }: { value: string; onSelect: (co: COOption)
   const [loading, setLoading] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => { setQuery(value); }, [value]);
-
   const search = useCallback((q: string) => {
     if (!q.trim()) { setResults([]); setOpen(false); return; }
     setLoading(true);
@@ -233,6 +229,7 @@ export default function EppContractListPage() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [addingToEpp, setAddingToEpp] = useState<string | null>(null);
+  const [openingForReporting, setOpeningForReporting] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [addForm, setAddForm] = useState({ ...BLANK_ADD_FORM });
   const [attachments, setAttachments] = useState<AttachmentSlot[]>(Array.from({ length: 5 }, emptySlot));
@@ -294,6 +291,45 @@ export default function EppContractListPage() {
     }
 
     const contractId = inserted.id;
+
+    const cycleStart = addForm.start_date || new Date().toISOString().slice(0, 10);
+    const cycleEnd = addForm.expiration_date || cycleStart;
+    const fiscalYear = new Date(`${cycleStart}T00:00:00`).getFullYear().toString();
+    const { data: initialCycle, error: cycleError } = await supabase
+      .from("contract_cycles")
+      .insert({
+        contract_id: contractId,
+        name: `Initial EPP Period ${fiscalYear}`,
+        fiscal_year: fiscalYear,
+        start_date: cycleStart,
+        end_date: cycleEnd,
+        status: "new_contract",
+        supplier_status: "pending",
+      })
+      .select("id")
+      .single();
+
+    if (cycleError || !initialCycle) {
+      setMsg({ type: "error", text: `Contract was created, but its reporting cycle could not be created: ${cycleError?.message ?? "Unknown error"}` });
+      setSavingContract(false);
+      await loadContracts();
+      return;
+    }
+
+    const { error: eppCycleError } = await supabase.from("epp_contract_cycles").insert({
+      contract_cycle_id: initialCycle.id,
+      epp_status: "new_contract",
+      total_contract_spend: addForm.contract_amount ? parseFloat(addForm.contract_amount) : null,
+      epp_categories: addForm.epp_categories,
+    });
+
+    if (eppCycleError) {
+      setMsg({ type: "error", text: `Contract and reporting cycle were created, but EPP status setup failed: ${eppCycleError.message}` });
+      setSavingContract(false);
+      await loadContracts();
+      return;
+    }
+
     for (let i = 0; i < attachments.length; i++) {
       const slot = attachments[i];
       if (!slot.file) continue;
@@ -326,6 +362,76 @@ export default function EppContractListPage() {
     await supabase.from("contracts").update({ contract_type: "subk_epp", updated_at: new Date().toISOString() }).eq("id", contractId);
     await loadContracts();
     setAddingToEpp(null);
+  }
+
+  async function handleOpenForReporting(contract: ContractWithCycles) {
+    setOpeningForReporting(contract.id);
+    setMsg(null);
+
+    let cycle = [...(contract.contract_cycles ?? [])]
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+
+    if (!cycle) {
+      const startDate = contract.start_date || new Date().toISOString().slice(0, 10);
+      const fiscalYear = new Date(`${startDate}T00:00:00`).getFullYear().toString();
+      const { data, error } = await supabase
+        .from("contract_cycles")
+        .insert({
+          contract_id: contract.id,
+          name: `Initial EPP Period ${fiscalYear}`,
+          fiscal_year: fiscalYear,
+          start_date: startDate,
+          end_date: contract.expiration_date || startDate,
+          status: "new_contract",
+          supplier_status: "pending",
+        })
+        .select("*")
+        .single();
+
+      if (error || !data) {
+        setMsg({ type: "error", text: `Could not create an EPP reporting cycle: ${error?.message ?? "Unknown error"}` });
+        setOpeningForReporting(null);
+        return;
+      }
+      cycle = { ...data, epp_contract_cycles: [] } as CycleWithEpp;
+    }
+
+    const existingEppCycle = cycle.epp_contract_cycles?.[0];
+    if (existingEppCycle) {
+      const { error } = await supabase
+        .from("epp_contract_cycles")
+        .update({ epp_status: "open_for_reporting", updated_at: new Date().toISOString() })
+        .eq("id", existingEppCycle.id);
+      if (error) {
+        setMsg({ type: "error", text: `Could not open EPP reporting: ${error.message}` });
+        setOpeningForReporting(null);
+        return;
+      }
+    } else {
+      const { error } = await supabase.from("epp_contract_cycles").insert({
+        contract_cycle_id: cycle.id,
+        epp_status: "open_for_reporting",
+      });
+      if (error) {
+        setMsg({ type: "error", text: `Could not initialize EPP reporting: ${error.message}` });
+        setOpeningForReporting(null);
+        return;
+      }
+    }
+
+    const { error: cycleUpdateError } = await supabase
+      .from("contract_cycles")
+      .update({ status: "open_for_reporting", supplier_status: "enter_spend_data", updated_at: new Date().toISOString() })
+      .eq("id", cycle.id);
+
+    if (cycleUpdateError) {
+      setMsg({ type: "error", text: `EPP reporting opened, but the reporting-cycle status failed to update: ${cycleUpdateError.message}` });
+    } else {
+      setMsg({ type: "success", text: `EPP reporting opened for ${contract.contract_number}.` });
+    }
+
+    await loadContracts();
+    setOpeningForReporting(null);
   }
 
   const filtered = contracts.filter((c) => {
@@ -655,6 +761,15 @@ export default function EppContractListPage() {
                             </button>
                           ) : (
                             <>
+                              {eppStatus === "new_contract" && (
+                                <button
+                                  className="btn btn-primary btn-sm"
+                                  disabled={openingForReporting === contract.id}
+                                  onClick={() => handleOpenForReporting(contract)}
+                                >
+                                  {openingForReporting === contract.id ? "Opening…" : "Open for Reporting"}
+                                </button>
+                              )}
                               <Link href={`/compliance/epp/contracts/${contract.id}`} className="btn btn-outline btn-sm">View</Link>
                               <Link href={`/compliance/epp/contracts/${contract.id}/edit`} className="btn btn-ghost btn-sm">Edit</Link>
                             </>

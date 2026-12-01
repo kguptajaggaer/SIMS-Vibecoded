@@ -233,14 +233,63 @@ export default function EppContractImportPage() {
         contract_type:          "epp" as const,
       };
 
-      const { error } = await supabase
+      const { data: importedContract, error } = await supabase
         .from("contracts")
-        .upsert(record, { onConflict: "contract_number" });
+        .upsert(record, { onConflict: "contract_number" })
+        .select("id")
+        .single();
 
-      if (error) {
-        errors.push(`${rowLabel} (${row.ContractNo}): ${error.message}`);
+      if (error || !importedContract) {
+        errors.push(`${rowLabel} (${row.ContractNo}): ${error?.message ?? "No contract row returned."}`);
         errorCount++;
       } else {
+        const { data: existingCycle, error: cycleLookupError } = await supabase
+          .from("contract_cycles")
+          .select("id")
+          .eq("contract_id", importedContract.id)
+          .limit(1)
+          .maybeSingle();
+
+        if (cycleLookupError) {
+          errors.push(`${rowLabel} (${row.ContractNo}): Contract imported, but cycle lookup failed: ${cycleLookupError.message}`);
+          errorCount++;
+          continue;
+        }
+
+        if (!existingCycle) {
+          const cycleStart = record.start_date || new Date().toISOString().slice(0, 10);
+          const fiscalYear = new Date(`${cycleStart}T00:00:00`).getFullYear().toString();
+          const { data: initialCycle, error: cycleError } = await supabase
+            .from("contract_cycles")
+            .insert({
+              contract_id: importedContract.id,
+              name: `Initial EPP Period ${fiscalYear}`,
+              fiscal_year: fiscalYear,
+              start_date: cycleStart,
+              end_date: record.expiration_date || cycleStart,
+              status: "new_contract",
+              supplier_status: "pending",
+            })
+            .select("id")
+            .single();
+
+          if (cycleError || !initialCycle) {
+            errors.push(`${rowLabel} (${row.ContractNo}): Contract imported, but reporting cycle creation failed: ${cycleError?.message ?? "Unknown error"}`);
+            errorCount++;
+            continue;
+          }
+
+          const { error: eppCycleError } = await supabase.from("epp_contract_cycles").insert({
+            contract_cycle_id: initialCycle.id,
+            epp_status: "new_contract",
+          });
+          if (eppCycleError) {
+            errors.push(`${rowLabel} (${row.ContractNo}): Contract and reporting cycle imported, but EPP status creation failed: ${eppCycleError.message}`);
+            errorCount++;
+            continue;
+          }
+        }
+
         successCount++;
       }
     }
