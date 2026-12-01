@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import sgMail from '@sendgrid/mail'
+import { sendTransactionalEmail } from '@/lib/email-provider'
 
 export async function POST(req: NextRequest) {
   try {
@@ -21,19 +21,10 @@ export async function POST(req: NextRequest) {
       supplierId: string
     } = await req.json()
 
-    const apiKey = process.env.SENDGRID_API_KEY
-    if (!apiKey) return NextResponse.json({ error: 'SENDGRID_API_KEY not configured' }, { status: 500 })
-
     if (!attendees?.length) return NextResponse.json({ success: true })
 
     const portalUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://sims.usps.gov'
     const planLink = `${portalUrl}/supplier-performance/suppliers/${supplierId}/development-plans/${planId}`
-
-    sgMail.setApiKey(apiKey)
-    const from = {
-      email: process.env.SENDGRID_FROM_EMAIL ?? 'noreply@usps.gov',
-      name: process.env.SENDGRID_FROM_NAME ?? 'USPS SIMS',
-    }
 
     const htmlBody = `<!DOCTYPE html>
 <html><head><meta charset="utf-8" /></head>
@@ -92,19 +83,19 @@ export async function POST(req: NextRequest) {
     const sends = attendees
       .filter(a => a.email)
       .map(a =>
-        sgMail.send({
+        sendTransactionalEmail({
           to: a.email,
-          from,
           subject: `Performance Review Scheduled — ${supplierName}`,
           html: htmlBody,
           text: `Performance review scheduled for ${supplierName}.\n\nReview: ${reviewTitle}\nDate: ${reviewDate}${meetingLink ? `\nMeeting: ${meetingLink}` : ''}\n\nView in SIMS: ${planLink}`,
         })
       )
 
-    await Promise.allSettled(sends)
+    await Promise.all(sends)
     return NextResponse.json({ success: true })
-  } catch (err: any) {
-    console.error('Review scheduled email error:', err?.response?.body ?? err)
-    return NextResponse.json({ error: err?.message ?? 'Failed to send email' }, { status: 500 })
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to send email'
+    console.error('Review scheduled email error:', message)
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 }

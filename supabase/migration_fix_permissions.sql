@@ -16,3 +16,17 @@ CREATE POLICY "allow_all_contract_documents"
 SELECT grantee, privilege_type
 FROM information_schema.role_table_grants
 WHERE table_name = 'contract_documents';
+
+-- Server-only privileges required by the supplier invitation endpoint.
+-- The Supabase secret/service_role key bypasses RLS, but still needs SQL grants.
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.users TO service_role;
+GRANT UPDATE ON TABLE public.suppliers TO service_role;
+
+-- Verify the invite endpoint's table privileges.
+SELECT table_name, grantee, privilege_type
+FROM information_schema.role_table_grants
+WHERE table_schema = 'public'
+  AND grantee = 'service_role'
+  AND table_name IN ('users', 'suppliers')
+ORDER BY table_name, privilege_type;

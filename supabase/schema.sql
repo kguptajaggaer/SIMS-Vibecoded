@@ -569,6 +569,12 @@ CREATE TABLE IF NOT EXISTS content_pages (
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO anon;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO anon;
 
+-- Server-only supplier invitation endpoint privileges. Keep the corresponding
+-- Supabase secret/service_role key out of all client-side code and public env vars.
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.users TO service_role;
+GRANT UPDATE ON TABLE public.suppliers TO service_role;
+
 -- ─── Seed Data ───────────────────────────────────────────────────────
 
 -- Insert system roles

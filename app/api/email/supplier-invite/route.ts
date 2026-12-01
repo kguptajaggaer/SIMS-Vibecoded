@@ -1,12 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import sgMail from '@sendgrid/mail'
 import bcrypt from 'bcryptjs'
 import { createClient } from '@supabase/supabase-js'
-
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-)
+import { sendTransactionalEmail } from '@/lib/email-provider'
 
 function generateTempPassword(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -18,6 +13,12 @@ function generateTempPassword(): string {
 }
 
 export async function POST(req: NextRequest) {
+  let changedUserId: string | null = null
+  let previousPasswordHash: string | null = null
+  let previousIsActive: boolean | null = null
+  let createdUser = false
+  let supabaseAdmin: ReturnType<typeof createClient> | null = null
+
   try {
     const { supplierId, supplierName, email, isResend } = await req.json()
 
@@ -25,10 +26,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'supplierId and email are required' }, { status: 400 })
     }
 
-    const apiKey = process.env.SENDGRID_API_KEY
-    if (!apiKey) {
-      return NextResponse.json({ error: 'SENDGRID_API_KEY not configured' }, { status: 500 })
+    if (!process.env.BREVO_API_KEY || !process.env.BREVO_FROM_EMAIL) {
+      return NextResponse.json(
+        { error: 'Email is not configured. Set BREVO_API_KEY and BREVO_FROM_EMAIL.' },
+        { status: 503 }
+      )
     }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+    const serverKey = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY
+    if (!supabaseUrl || !serverKey) {
+      return NextResponse.json(
+        { error: 'Supplier invitations require NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY).' },
+        { status: 503 }
+      )
+    }
+    supabaseAdmin = createClient(supabaseUrl, serverKey)
 
     const tempPassword = generateTempPassword()
     const passwordHash = await bcrypt.hash(tempPassword, 10)
@@ -36,19 +49,23 @@ export async function POST(req: NextRequest) {
     // Check if a supplier user account already exists
     const { data: existingUser } = await supabaseAdmin
       .from('users')
-      .select('id, email')
+      .select('id, email, password_hash, is_active')
       .eq('supplier_id', supplierId)
       .eq('user_type', 'supplier')
       .maybeSingle()
 
     if (existingUser) {
-      await supabaseAdmin
+      const { error: updateError } = await supabaseAdmin
         .from('users')
         .update({ password_hash: passwordHash, is_active: true })
         .eq('id', existingUser.id)
+      if (updateError) throw updateError
+      changedUserId = existingUser.id
+      previousPasswordHash = existingUser.password_hash
+      previousIsActive = existingUser.is_active
     } else {
       const username = email.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '_')
-      await supabaseAdmin.from('users').insert({
+      const { data: insertedUser, error: insertError } = await supabaseAdmin.from('users').insert({
         email: email.trim().toLowerCase(),
         name: supplierName,
         username,
@@ -56,21 +73,14 @@ export async function POST(req: NextRequest) {
         user_type: 'supplier',
         supplier_id: supplierId,
         is_active: true,
-      })
+      }).select('id').single()
+      if (insertError) throw insertError
+      changedUserId = insertedUser.id
+      createdUser = true
     }
 
-    // Mark supplier as active / invited
-    await supabaseAdmin
-      .from('suppliers')
-      .update({ status: 'active' })
-      .eq('id', supplierId)
-
     // Send email
-    sgMail.setApiKey(apiKey)
-
     const portalUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://sims.usps.gov'
-    const fromEmail = process.env.SENDGRID_FROM_EMAIL ?? 'noreply@usps.gov'
-    const fromName = process.env.SENDGRID_FROM_NAME ?? 'USPS SIMS'
 
     const htmlBody = `<!DOCTYPE html>
 <html>
@@ -167,9 +177,8 @@ Please change your password after your first login.
 
 USPS SIMS — Supplier Information Management System`
 
-    await sgMail.send({
+    await sendTransactionalEmail({
       to: email,
-      from: { email: fromEmail, name: fromName },
       subject: isResend
         ? 'USPS SIMS — Your Supplier Portal Access Has Been Reset'
         : 'USPS SIMS — Welcome to the Supplier Portal',
@@ -177,11 +186,32 @@ USPS SIMS — Supplier Information Management System`
       text: textBody,
     })
 
+    // Mark supplier active only after Resend accepted the invitation.
+    const { error: supplierUpdateError } = await supabaseAdmin
+      .from('suppliers')
+      .update({ status: 'active' })
+      .eq('id', supplierId)
+    if (supplierUpdateError) {
+      console.error('Supplier invite sent, but status update failed:', supplierUpdateError.message)
+    }
+
     return NextResponse.json({ success: true })
-  } catch (err: any) {
-    console.error('Supplier invite email error:', err?.response?.body ?? err)
+  } catch (err: unknown) {
+    if (changedUserId && supabaseAdmin) {
+      const rollback = createdUser
+        ? supabaseAdmin.from('users').delete().eq('id', changedUserId)
+        : supabaseAdmin.from('users').update({
+            password_hash: previousPasswordHash,
+            is_active: previousIsActive,
+          }).eq('id', changedUserId)
+      const { error: rollbackError } = await rollback
+      if (rollbackError) console.error('Supplier invite rollback failed:', rollbackError.message)
+    }
+
+    const message = err instanceof Error ? err.message : 'Failed to send email'
+    console.error('Supplier invite email error:', message)
     return NextResponse.json(
-      { error: err?.message ?? 'Failed to send email' },
+      { error: message },
       { status: 500 }
     )
   }

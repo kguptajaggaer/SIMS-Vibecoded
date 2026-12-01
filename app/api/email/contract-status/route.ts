@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import sgMail from '@sendgrid/mail'
+import { sendTransactionalEmail } from '@/lib/email-provider'
 
 const STATUS_LABELS: Record<string, string> = {
   new_contract: 'New Contract',
@@ -92,25 +92,15 @@ export async function POST(req: NextRequest) {
       contractModule = 'subk',
     } = await req.json()
 
-    const apiKey = process.env.SENDGRID_API_KEY
-    if (!apiKey) return NextResponse.json({ error: 'SENDGRID_API_KEY not configured' }, { status: 500 })
-
     const portalUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://sims.usps.gov'
     const internalLink = `${portalUrl}/compliance/${contractModule}/contracts/${contractId}`
     const supplierLink = `${portalUrl}/supplier/compliance/${contractModule}/${contractId}`
 
-    sgMail.setApiKey(apiKey)
-    const from = {
-      email: process.env.SENDGRID_FROM_EMAIL ?? 'noreply@usps.gov',
-      name: process.env.SENDGRID_FROM_NAME ?? 'USPS SIMS',
-    }
-
-    const sends: Promise<any>[] = []
+    const sends: Promise<void>[] = []
 
     if (newStatus === 'ready_for_co_review' && contractOfficerEmail) {
-      sends.push(sgMail.send({
+      sends.push(sendTransactionalEmail({
         to: contractOfficerEmail,
-        from,
         subject: `Action Required: Contract ${contractNumber} Ready for CO Review`,
         html: buildHtml({
           heading: 'Action Required — CO Review',
@@ -126,9 +116,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (newStatus === 'ready_for_portfolio_review' && contractOfficerEmail) {
-      sends.push(sgMail.send({
+      sends.push(sendTransactionalEmail({
         to: contractOfficerEmail,
-        from,
         subject: `Contract ${contractNumber} Approved — Pending Portfolio Review`,
         html: buildHtml({
           heading: 'Contract Approved — Portfolio Review Pending',
@@ -145,9 +134,8 @@ export async function POST(req: NextRequest) {
 
     if (newStatus === 'open_for_reporting' && oldStatus !== 'new_contract' && supplierEmail) {
       // Returned after rejection
-      sends.push(sgMail.send({
+      sends.push(sendTransactionalEmail({
         to: supplierEmail,
-        from,
         subject: `Action Required: Contract ${contractNumber} Returned for Revision`,
         html: buildHtml({
           heading: 'Contract Returned — Action Required',
@@ -169,9 +157,8 @@ export async function POST(req: NextRequest) {
         contractOfficerEmail && { to: contractOfficerEmail, link: internalLink },
       ].filter(Boolean) as { to: string; link: string }[]
       for (const t of targets) {
-        sends.push(sgMail.send({
+        sends.push(sendTransactionalEmail({
           to: t.to,
-          from,
           subject: `Contract ${contractNumber} — Reporting Period Closed`,
           html: buildHtml({
             heading: 'Reporting Period Closed',
@@ -193,9 +180,8 @@ export async function POST(req: NextRequest) {
         contractOfficerEmail && { to: contractOfficerEmail, link: internalLink },
       ].filter(Boolean) as { to: string; link: string }[]
       for (const t of targets) {
-        sends.push(sgMail.send({
+        sends.push(sendTransactionalEmail({
           to: t.to,
-          from,
           subject: `Contract ${contractNumber} Successfully Closed`,
           html: buildHtml({
             heading: 'Contract Closed',
@@ -213,8 +199,9 @@ export async function POST(req: NextRequest) {
 
     await Promise.allSettled(sends)
     return NextResponse.json({ success: true })
-  } catch (err: any) {
-    console.error('Contract status email error:', err?.response?.body ?? err)
-    return NextResponse.json({ error: err?.message ?? 'Failed to send email' }, { status: 500 })
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to send email'
+    console.error('Contract status email error:', message)
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 }

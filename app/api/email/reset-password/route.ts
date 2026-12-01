@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import sgMail from '@sendgrid/mail'
 import bcrypt from 'bcryptjs'
 import { createClient } from '@supabase/supabase-js'
+import { sendTransactionalEmail } from '@/lib/email-provider'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -76,9 +76,6 @@ export async function POST(req: NextRequest) {
     const { email } = await req.json()
     if (!email) return NextResponse.json({ error: 'email is required' }, { status: 400 })
 
-    const apiKey = process.env.SENDGRID_API_KEY
-    if (!apiKey) return NextResponse.json({ error: 'SENDGRID_API_KEY not configured' }, { status: 500 })
-
     // Always return success — don't leak whether the email exists
     const { data: user } = await supabaseAdmin
       .from('users')
@@ -97,21 +94,17 @@ export async function POST(req: NextRequest) {
       ? `${portalUrl}/supplier/login`
       : `${portalUrl}/login`
 
-    sgMail.setApiKey(apiKey)
-    await sgMail.send({
+    await sendTransactionalEmail({
       to: user.email,
-      from: {
-        email: process.env.SENDGRID_FROM_EMAIL ?? 'noreply@usps.gov',
-        name: process.env.SENDGRID_FROM_NAME ?? 'USPS SIMS',
-      },
       subject: 'USPS SIMS — Password Reset',
       html: brandedHtml(user.name ?? user.email, user.email, tempPassword, loginUrl),
       text: `Dear ${user.name ?? user.email},\n\nYour SIMS password has been reset.\n\nLogin: ${loginUrl}\nEmail: ${user.email}\nTemp Password: ${tempPassword}\n\nPlease change your password after logging in.\n\nUSPS SIMS`,
     })
 
     return NextResponse.json({ success: true })
-  } catch (err: any) {
-    console.error('Password reset email error:', err?.response?.body ?? err)
-    return NextResponse.json({ error: err?.message ?? 'Failed to send email' }, { status: 500 })
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to send email'
+    console.error('Password reset email error:', message)
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 }
