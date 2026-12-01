@@ -21,7 +21,8 @@ WHERE table_name = 'contract_documents';
 -- The Supabase secret/service_role key bypasses RLS, but still needs SQL grants.
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.users TO service_role;
-GRANT UPDATE ON TABLE public.suppliers TO service_role;
+GRANT SELECT ON TABLE public.roles TO service_role;
+GRANT SELECT, UPDATE ON TABLE public.suppliers TO service_role;
 
 -- Verify the invite endpoint's table privileges.
 SELECT table_name, grantee, privilege_type

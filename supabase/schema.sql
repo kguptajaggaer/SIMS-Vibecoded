@@ -573,7 +573,8 @@ GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO anon;
 -- Supabase secret/service_role key out of all client-side code and public env vars.
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.users TO service_role;
-GRANT UPDATE ON TABLE public.suppliers TO service_role;
+GRANT SELECT ON TABLE public.roles TO service_role;
+GRANT SELECT, UPDATE ON TABLE public.suppliers TO service_role;
 
 -- ─── Seed Data ───────────────────────────────────────────────────────
 

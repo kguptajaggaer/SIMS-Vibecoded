@@ -16,17 +16,24 @@ export async function POST(req: NextRequest) {
   let changedUserId: string | null = null
   let previousPasswordHash: string | null = null
   let previousIsActive: boolean | null = null
+  let previousEmail: string | null = null
+  let previousName: string | null = null
   let createdUser = false
   let supabaseAdmin: ReturnType<typeof createClient> | null = null
 
   try {
-    const { supplierId, supplierName, email, isResend } = await req.json()
+    const { supplierId, supplierName, email, isResend, initialPassword, adminEmail, adminPassword } = await req.json()
 
-    if (!supplierId || !email) {
-      return NextResponse.json({ error: 'supplierId and email are required' }, { status: 400 })
+    if (!supplierId || !email || !adminEmail || !adminPassword) {
+      return NextResponse.json({ error: 'Supplier details and administrator re-authentication are required.' }, { status: 400 })
     }
 
-    if (!process.env.BREVO_API_KEY || !process.env.BREVO_FROM_EMAIL) {
+    const manualPassword = typeof initialPassword === 'string' ? initialPassword : ''
+    if (manualPassword && manualPassword.length < 12) {
+      return NextResponse.json({ error: 'Temporary password must be at least 12 characters.' }, { status: 400 })
+    }
+
+    if (!manualPassword && (!process.env.BREVO_API_KEY || !process.env.BREVO_FROM_EMAIL)) {
       return NextResponse.json(
         { error: 'Email is not configured. Set BREVO_API_KEY and BREVO_FROM_EMAIL.' },
         { status: 503 }
@@ -43,13 +50,45 @@ export async function POST(req: NextRequest) {
     }
     supabaseAdmin = createClient(supabaseUrl, serverKey)
 
-    const tempPassword = generateTempPassword()
+    const { data: administrator, error: adminLookupError } = await supabaseAdmin
+      .from('users')
+      .select('id, password_hash, role_id, is_active')
+      .eq('email', String(adminEmail).trim().toLowerCase())
+      .eq('user_type', 'internal')
+      .maybeSingle()
+
+    if (adminLookupError) throw adminLookupError
+    if (!administrator || !administrator.is_active || !administrator.password_hash) {
+      return NextResponse.json({ error: 'Administrator verification failed.' }, { status: 401 })
+    }
+
+    const { data: adminRole, error: roleLookupError } = await supabaseAdmin
+      .from('roles')
+      .select('name')
+      .eq('id', administrator.role_id)
+      .maybeSingle()
+
+    if (roleLookupError) throw roleLookupError
+    if (adminRole?.name !== 'admin') {
+      return NextResponse.json({ error: 'Only an administrator can set supplier credentials.' }, { status: 403 })
+    }
+
+    const adminHasBcryptPassword = /^\$2[aby]\$/.test(administrator.password_hash)
+    const adminPasswordValid = adminHasBcryptPassword
+      ? await bcrypt.compare(String(adminPassword), administrator.password_hash)
+      : String(adminPassword) === administrator.password_hash
+
+    if (!adminPasswordValid) {
+      return NextResponse.json({ error: 'Administrator verification failed.' }, { status: 401 })
+    }
+
+    const tempPassword = manualPassword || generateTempPassword()
     const passwordHash = await bcrypt.hash(tempPassword, 10)
 
     // Check if a supplier user account already exists
     const { data: existingUser } = await supabaseAdmin
       .from('users')
-      .select('id, email, password_hash, is_active')
+      .select('id, email, name, password_hash, is_active')
       .eq('supplier_id', supplierId)
       .eq('user_type', 'supplier')
       .maybeSingle()
@@ -57,12 +96,20 @@ export async function POST(req: NextRequest) {
     if (existingUser) {
       const { error: updateError } = await supabaseAdmin
         .from('users')
-        .update({ password_hash: passwordHash, is_active: true })
+        .update({
+          email: email.trim().toLowerCase(),
+          name: supplierName,
+          password_hash: passwordHash,
+          is_active: true,
+          updated_at: new Date().toISOString(),
+        })
         .eq('id', existingUser.id)
       if (updateError) throw updateError
       changedUserId = existingUser.id
       previousPasswordHash = existingUser.password_hash
       previousIsActive = existingUser.is_active
+      previousEmail = existingUser.email
+      previousName = existingUser.name
     } else {
       const username = email.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '_')
       const { data: insertedUser, error: insertError } = await supabaseAdmin.from('users').insert({
@@ -77,6 +124,19 @@ export async function POST(req: NextRequest) {
       if (insertError) throw insertError
       changedUserId = insertedUser.id
       createdUser = true
+    }
+
+    if (manualPassword) {
+      const { error: statusError } = await supabaseAdmin
+        .from('suppliers')
+        .update({ status: 'invited', updated_at: new Date().toISOString() })
+        .eq('id', supplierId)
+
+      if (statusError) {
+        console.error('Supplier credentials created, but status update failed:', statusError.message)
+      }
+
+      return NextResponse.json({ success: true, emailSent: false, statusUpdated: !statusError })
     }
 
     // Send email
@@ -203,6 +263,8 @@ USPS SIMS — Supplier Information Management System`
         : supabaseAdmin.from('users').update({
             password_hash: previousPasswordHash,
             is_active: previousIsActive,
+            email: previousEmail,
+            name: previousName,
           }).eq('id', changedUserId)
       const { error: rollbackError } = await rollback
       if (rollbackError) console.error('Supplier invite rollback failed:', rollbackError.message)

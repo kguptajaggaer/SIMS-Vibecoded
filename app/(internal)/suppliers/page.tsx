@@ -2,7 +2,7 @@
 
 import { useState, useEffect, FormEvent } from "react";
 import Link from "next/link";
-import { supabase, getUser } from "@/lib/supabase";
+import { getUser, supabase } from "@/lib/supabase";
 import type { Supplier, SupplierStatus } from "@/lib/types";
 
 // ── Constants & helpers ──────────────────────────────────────────────────────
@@ -97,7 +97,15 @@ export default function SuppliersPage() {
   const [deleting, setDeleting] = useState(false);
 
   // Invite flow
-  const [invitingId, setInvitingId] = useState<string | null>(null);
+  const [inviteTarget, setInviteTarget] = useState<Supplier | null>(null);
+  const [invitePassword, setInvitePassword] = useState("");
+  const [invitePasswordConfirm, setInvitePasswordConfirm] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [inviteError, setInviteError] = useState("");
+  const [inviteWarning, setInviteWarning] = useState("");
+  const [inviteSaving, setInviteSaving] = useState(false);
+  const [inviteComplete, setInviteComplete] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
 
   // ── Data fetching ────────────────────────────────────────────────────────
 
@@ -193,8 +201,8 @@ export default function SuppliersPage() {
       state: s.state ?? "",
       zip: s.zip ?? "",
       website: s.website ?? "",
-      email: (s as any).email ?? "",
-      phone: (s as any).phone ?? "",
+      email: s.email ?? "",
+      phone: s.phone ?? "",
       status: s.status,
       is_diverse: s.is_diverse,
       diversity_classifications: s.diversity_classifications ?? [],
@@ -232,15 +240,15 @@ export default function SuppliersPage() {
 
     const payload = {
       name: form.name.trim(),
-      dba_name: (form as any).dba_name?.trim() || null,
+      dba_name: form.dba_name.trim() || null,
       apex_number: form.apex_number.trim() || null,
       address: form.address.trim() || null,
       city: form.city.trim() || null,
       state: form.state.trim() || null,
       zip: form.zip.trim() || null,
       website: form.website.trim() || null,
-      email: (form as any).email?.trim() || null,
-      phone: (form as any).phone?.trim() || null,
+      email: form.email.trim() || null,
+      phone: form.phone.trim() || null,
       status: form.status,
       is_diverse: form.is_diverse,
       diversity_classifications: form.diversity_classifications,
@@ -269,12 +277,11 @@ export default function SuppliersPage() {
         setSaving(false);
         return;
       }
-      // Auto-send invite email if email is provided
-      if (inserted && (form as any).email?.trim()) {
+      if (inserted && form.email.trim()) {
         setSaving(false);
         closeModal();
         loadSuppliers();
-        await sendInvite(inserted as Supplier, false);
+        openInvite(inserted as Supplier);
         return;
       }
     }
@@ -286,35 +293,94 @@ export default function SuppliersPage() {
 
   // ── Invite ───────────────────────────────────────────────────────────────
 
-  async function sendInvite(supplier: Supplier, isResend = false) {
-    const email = (supplier as any).email;
+  function openInvite(supplier: Supplier) {
+    const email = supplier.email;
     if (!email) {
       setPageError(`No email on file for ${supplier.name}. Edit the supplier and add an email first.`);
       return;
     }
-    setInvitingId(supplier.id);
+    setPageError("");
+    setInviteTarget(supplier);
+    setInvitePassword("");
+    setInvitePasswordConfirm("");
+    setAdminPassword("");
+    setInviteError("");
+    setInviteWarning("");
+    setInviteComplete(false);
+    setInviteCopied(false);
+  }
+
+  function closeInvite() {
+    if (inviteSaving) return;
+    setInviteTarget(null);
+    setInvitePassword("");
+    setInvitePasswordConfirm("");
+    setAdminPassword("");
+    setInviteError("");
+    setInviteWarning("");
+    setInviteComplete(false);
+    setInviteCopied(false);
+  }
+
+  async function submitInvite(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!inviteTarget) return;
+    if (invitePassword.length < 12) {
+      setInviteError("Choose a password with at least 12 characters.");
+      return;
+    }
+    if (invitePassword !== invitePasswordConfirm) {
+      setInviteError("The passwords do not match.");
+      return;
+    }
+    if (!adminPassword) {
+      setInviteError("Re-enter your administrator password to authorize this change.");
+      return;
+    }
+
+    setInviteSaving(true);
+    setInviteError("");
     try {
       const res = await fetch("/api/email/supplier-invite", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          supplierId: supplier.id,
-          supplierName: supplier.name,
-          email,
-          isResend,
+          supplierId: inviteTarget.id,
+          supplierName: inviteTarget.name,
+          email: inviteTarget.email,
+          initialPassword: invitePassword,
+          adminEmail: getUser()?.email,
+          adminPassword,
         }),
       });
       const data = await res.json();
-      if (data.success) {
-        setPageError("");
-      } else {
-        setPageError(`Failed to send invite: ${data.error ?? "Unknown error"}`);
+      if (!res.ok || !data.success) {
+        setInviteError(data.error ?? "Unable to create supplier credentials.");
+        setInviteSaving(false);
+        return;
       }
+
+      setInviteComplete(true);
+      setAdminPassword("");
+      if (data.statusUpdated === false) {
+        setInviteWarning("Login credentials were saved, but supplier status could not be changed to Invited. Ask an administrator to apply the service_role supplier grants.");
+      }
+      loadSuppliers();
     } catch {
-      setPageError("Network error sending invite.");
+      setInviteError("Network error creating supplier credentials.");
     }
-    setInvitingId(null);
-    loadSuppliers();
+    setInviteSaving(false);
+  }
+
+  async function copyInviteCredentials() {
+    if (!inviteTarget) return;
+    const text = `SIMS Supplier Portal: ${window.location.origin}/supplier/login\nEmail: ${inviteTarget.email}\nTemporary password: ${invitePassword}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setInviteCopied(true);
+    } catch {
+      setInviteError("Clipboard access failed. Select and copy the credentials manually.");
+    }
   }
 
   // ── Delete ───────────────────────────────────────────────────────────────
@@ -472,7 +538,7 @@ export default function SuppliersPage() {
 
                   {/* Email */}
                   <td style={{ color: "var(--text-muted)", fontSize: "12px" }}>
-                    {(s as any).email ?? "—"}
+                    {s.email ?? "—"}
                   </td>
 
                   {/* City / State */}
@@ -519,12 +585,11 @@ export default function SuppliersPage() {
                       </button>
                       <button
                         className="btn btn-outline btn-sm"
-                        onClick={() => sendInvite(s, true)}
-                        disabled={invitingId === s.id}
-                        title={(s as any).email ? `Send invite to ${(s as any).email}` : "Add email first"}
-                        style={{ opacity: (s as any).email ? 1 : 0.45 }}
+                        onClick={() => openInvite(s)}
+                        title={s.email ? `Set credentials for ${s.email}` : "Add email first"}
+                        style={{ opacity: s.email ? 1 : 0.45 }}
                       >
-                        {invitingId === s.id ? "Sending…" : "✉ Invite"}
+                        Set Login
                       </button>
                       <button
                         className="btn btn-danger btn-sm"
@@ -651,9 +716,9 @@ export default function SuppliersPage() {
                   <input
                     type="text"
                     className="form-input"
-                    value={(form as any).dba_name ?? ""}
+                    value={form.dba_name}
                     onChange={(e) =>
-                      setForm((p) => ({ ...p, dba_name: e.target.value } as any))
+                      setForm((p) => ({ ...p, dba_name: e.target.value }))
                     }
                     placeholder="Doing business as (if different)"
                   />
@@ -680,9 +745,9 @@ export default function SuppliersPage() {
                     <input
                       type="email"
                       className="form-input"
-                      value={(form as any).email ?? ""}
+                      value={form.email}
                       onChange={(e) =>
-                        setForm((p) => ({ ...p, email: e.target.value } as any))
+                        setForm((p) => ({ ...p, email: e.target.value }))
                       }
                       placeholder="contact@company.com"
                     />
@@ -692,9 +757,9 @@ export default function SuppliersPage() {
                     <input
                       type="tel"
                       className="form-input"
-                      value={(form as any).phone ?? ""}
+                      value={form.phone}
                       onChange={(e) =>
-                        setForm((p) => ({ ...p, phone: e.target.value } as any))
+                        setForm((p) => ({ ...p, phone: e.target.value }))
                       }
                       placeholder="(555) 000-0000"
                     />
@@ -935,6 +1000,144 @@ export default function SuppliersPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Manually share supplier credentials ────────────────────────────── */}
+      {inviteTarget && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(0,0,0,0.5)",
+            zIndex: 220,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "24px",
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="supplier-credentials-title"
+            style={{
+              backgroundColor: "white",
+              borderRadius: "10px",
+              boxShadow: "0 8px 40px rgba(0,0,0,0.22)",
+              width: "100%",
+              maxWidth: "460px",
+              padding: "28px",
+            }}
+          >
+            <h2
+              id="supplier-credentials-title"
+              style={{ margin: "0 0 8px", fontSize: "18px", color: "var(--text)" }}
+            >
+              {inviteComplete ? "Supplier login is ready" : "Set supplier login"}
+            </h2>
+            <p style={{ margin: "0 0 20px", color: "var(--text-muted)", fontSize: "13px" }}>
+              {inviteComplete
+                ? `Credentials are set for ${inviteTarget.name}. Share them with the supplier using an approved secure channel.`
+                : `Choose a temporary password for ${inviteTarget.name}. Email delivery is not used in this manual-sharing flow.`}
+            </p>
+
+            {inviteError && (
+              <div className="alert alert-error" role="alert" style={{ marginBottom: "16px" }}>
+                {inviteError}
+              </div>
+            )}
+            {inviteWarning && (
+              <div role="status" style={{ marginBottom: "16px", padding: "10px 12px", borderRadius: "6px", background: "#fff7ed", color: "#9a3412", fontSize: "13px" }}>
+                {inviteWarning}
+              </div>
+            )}
+
+            {inviteComplete ? (
+              <>
+                <div style={{ display: "grid", gap: "12px", marginBottom: "20px" }}>
+                  <div>
+                    <label className="form-label">Supplier email</label>
+                    <div className="form-input" style={{ display: "flex", alignItems: "center" }}>
+                      {inviteTarget.email}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="form-label">Temporary password</label>
+                    <div className="form-input" style={{ display: "flex", alignItems: "center", fontFamily: "monospace" }}>
+                      {invitePassword}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="form-label">Supplier portal</label>
+                    <a href="/supplier/login" target="_blank" rel="noreferrer">/supplier/login</a>
+                  </div>
+                </div>
+                <p style={{ margin: "0 0 20px", color: "var(--text-muted)", fontSize: "12px" }}>
+                  This password is shown only in this dialog. Ask the supplier to change it after signing in.
+                </p>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                  <button type="button" className="btn btn-ghost" onClick={closeInvite}>Close</button>
+                  <button type="button" className="btn btn-primary" onClick={copyInviteCredentials}>
+                    {inviteCopied ? "Copied" : "Copy credentials"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <form onSubmit={submitInvite}>
+                <div style={{ marginBottom: "14px" }}>
+                  <label className="form-label" htmlFor="supplier-invite-password">Temporary password</label>
+                  <input
+                    id="supplier-invite-password"
+                    className="form-input"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={12}
+                    required
+                    value={invitePassword}
+                    onChange={(e) => setInvitePassword(e.target.value)}
+                    placeholder="At least 12 characters"
+                  />
+                </div>
+                <div style={{ marginBottom: "20px" }}>
+                  <label className="form-label" htmlFor="supplier-invite-password-confirm">Confirm password</label>
+                  <input
+                    id="supplier-invite-password-confirm"
+                    className="form-input"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={12}
+                    required
+                    value={invitePasswordConfirm}
+                    onChange={(e) => setInvitePasswordConfirm(e.target.value)}
+                    placeholder="Enter the password again"
+                  />
+                </div>
+                <div style={{ marginBottom: "20px" }}>
+                  <label className="form-label" htmlFor="supplier-invite-admin-password">Your administrator password</label>
+                  <input
+                    id="supplier-invite-admin-password"
+                    className="form-input"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="Re-enter your password to authorize"
+                  />
+                </div>
+                <p style={{ margin: "0 0 20px", color: "var(--text-muted)", fontSize: "12px" }}>
+                  The password is stored as a bcrypt hash. It is not emailed; copy it after setup and share it securely.
+                </p>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                  <button type="button" className="btn btn-ghost" onClick={closeInvite} disabled={inviteSaving}>Cancel</button>
+                  <button type="submit" className="btn btn-primary" disabled={inviteSaving}>
+                    {inviteSaving ? "Setting up…" : "Set credentials"}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
