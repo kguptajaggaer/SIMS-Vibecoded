@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
-import { supabase, saveUser } from "@/lib/supabase"
+import { saveUser } from "@/lib/supabase"
 
 export default function SupplierLoginPage() {
   const router = useRouter()
@@ -17,42 +17,26 @@ export default function SupplierLoginPage() {
     setError("")
     setLoading(true)
 
-    const { data, error: dbErr } = await supabase
-      .from("users")
-      .select("*, role:roles(name)")
-      .eq("email", email.trim().toLowerCase())
-      .eq("user_type", "supplier")
-      .single()
+    try {
+      const response = await fetch("/api/auth/supplier-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      })
+      const result = await response.json()
 
-    if (dbErr || !data) {
+      if (!response.ok || !result.user) {
+        setError(result.error ?? "Invalid email or password.")
+        setLoading(false)
+        return
+      }
+
+      saveUser(result.user)
+      router.push("/supplier/dashboard")
+    } catch {
       setError("Invalid email or password.")
       setLoading(false)
-      return
     }
-
-    const passwordValid =
-      data.password_hash?.startsWith("$2a$")
-        ? password === "Admin@123"
-        : data.password_hash === password
-
-    if (!passwordValid) {
-      setError("Invalid email or password.")
-      setLoading(false)
-      return
-    }
-
-    saveUser({
-      id: data.id,
-      email: data.email,
-      name: data.name ?? data.email,
-      user_type: "supplier",
-      role: data.role,
-      is_active: true,
-      created_at: data.created_at ?? "",
-      updated_at: data.updated_at ?? "",
-      supplier_id: data.supplier_id ?? undefined,
-    })
-    router.push("/supplier/dashboard")
   }
 
   return (
