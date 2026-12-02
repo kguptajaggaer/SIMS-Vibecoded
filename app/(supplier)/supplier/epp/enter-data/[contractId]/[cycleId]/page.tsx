@@ -171,7 +171,7 @@ export default function SupplierEppDataEntry() {
     if (ec?.id) {
       const [{ data: rc }, { data: el }, { data: bb }, { data: en }, { data: we }] = await Promise.all([
         supabase.from("epp_recycled_content").select("*").eq("epp_contract_cycle_id", ec.id).order("created_at"),
-        supabase.from("epp_ecolabels").select("*").eq("epp_contract_cycle_id", ec.id).order("created_at"),
+        supabase.from("epp_ecolabel").select("*").eq("epp_contract_cycle_id", ec.id).order("created_at"),
         supabase.from("epp_biobased").select("*").eq("epp_contract_cycle_id", ec.id).order("created_at"),
         supabase.from("epp_energy_efficient").select("*").eq("epp_contract_cycle_id", ec.id).order("created_at"),
         supabase.from("epp_water_efficient").select("*").eq("epp_contract_cycle_id", ec.id).order("created_at"),
@@ -305,9 +305,9 @@ export default function SupplierEppDataEntry() {
       notes: r.notes.trim() || null,
     };
     if (r.id) {
-      await supabase.from("epp_ecolabels").update({ ...data, updated_at: new Date().toISOString() }).eq("id", r.id);
+      await supabase.from("epp_ecolabel").update({ ...data, updated_at: new Date().toISOString() }).eq("id", r.id);
     } else {
-      const { data: ins } = await supabase.from("epp_ecolabels").insert(data).select().single();
+      const { data: ins } = await supabase.from("epp_ecolabel").insert(data).select().single();
       if (ins) {
         const u = [...ecolabelRows]; u[idx] = { ...u[idx], id: ins.id, isNew: false, isEditing: false };
         setEcolabelRows(u); setSaving(false); return;
@@ -319,7 +319,7 @@ export default function SupplierEppDataEntry() {
 
   async function deleteEcolabel(idx: number) {
     const r = ecolabelRows[idx];
-    if (r.id) await supabase.from("epp_ecolabels").delete().eq("id", r.id);
+    if (r.id) await supabase.from("epp_ecolabel").delete().eq("id", r.id);
     setEcolabelRows(ecolabelRows.filter((_, i) => i !== idx));
   }
 

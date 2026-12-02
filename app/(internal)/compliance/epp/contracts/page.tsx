@@ -48,7 +48,7 @@ const CMC_OPTIONS = [
 ];
 
 interface CycleWithEpp extends ContractCycle {
-  epp_contract_cycles: EppContractCycle[];
+  epp_contract_cycles: EppContractCycle[] | EppContractCycle | null;
 }
 
 interface ContractWithCycles extends Contract {
@@ -75,18 +75,18 @@ function getLatestEppStatus(contract: ContractWithCycles): string {
   const cycles = contract.contract_cycles ?? [];
   if (cycles.length === 0) return "new_contract";
   const sorted = [...cycles].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  const eppCycles = sorted[0].epp_contract_cycles ?? [];
-  if (eppCycles.length === 0) return "new_contract";
-  return eppCycles[0].epp_status;
+  const nestedEppCycles = sorted[0].epp_contract_cycles;
+  const latestEppCycle = Array.isArray(nestedEppCycles) ? nestedEppCycles[0] : nestedEppCycles;
+  return latestEppCycle?.epp_status ?? "new_contract";
 }
 
 function getLatestEppCategories(contract: ContractWithCycles): string[] {
   const cycles = contract.contract_cycles ?? [];
   if (cycles.length === 0) return [];
   const sorted = [...cycles].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  const eppCycles = sorted[0].epp_contract_cycles ?? [];
-  if (eppCycles.length === 0) return [];
-  return (eppCycles[0].epp_categories as string[]) ?? [];
+  const nestedEppCycles = sorted[0].epp_contract_cycles;
+  const latestEppCycle = Array.isArray(nestedEppCycles) ? nestedEppCycles[0] : nestedEppCycles;
+  return (latestEppCycle?.epp_categories as string[]) ?? [];
 }
 
 const BLANK_ADD_FORM = {
@@ -396,7 +396,8 @@ export default function EppContractListPage() {
       cycle = { ...data, epp_contract_cycles: [] } as CycleWithEpp;
     }
 
-    const existingEppCycle = cycle.epp_contract_cycles?.[0];
+    const nestedEppCycles = cycle.epp_contract_cycles;
+    const existingEppCycle = Array.isArray(nestedEppCycles) ? nestedEppCycles[0] : nestedEppCycles;
     if (existingEppCycle) {
       const { error } = await supabase
         .from("epp_contract_cycles")
