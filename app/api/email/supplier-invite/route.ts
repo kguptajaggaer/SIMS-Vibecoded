@@ -87,13 +87,36 @@ export async function POST(req: NextRequest) {
     const tempPassword = manualPassword || generateTempPassword()
     const passwordHash = await bcrypt.hash(tempPassword, 10)
 
-    // Check if a supplier user account already exists
-    const { data: existingUser } = await supabaseAdmin
+    // Find the supplier login to update. A supplier can have several logins, so
+    // match on the email being set first; only fall back to "the supplier's one
+    // and only login" when there is exactly one. (.maybeSingle() on supplier_id
+    // errors when a supplier has 2+ users, which used to be ignored and made the
+    // reset silently miss the existing login.)
+    const targetEmail = String(email).trim().toLowerCase()
+    const { data: emailMatch, error: emailLookupError } = await supabaseAdmin
       .from('users')
-      .select('id, email, name, password_hash, is_active')
-      .eq('supplier_id', supplierId)
-      .eq('user_type', 'supplier')
+      .select('id, email, name, password_hash, is_active, user_type, supplier_id')
+      .eq('email', targetEmail)
       .maybeSingle()
+    if (emailLookupError) throw emailLookupError
+
+    if (emailMatch && (emailMatch.user_type !== 'supplier' || emailMatch.supplier_id !== supplierId)) {
+      return NextResponse.json(
+        { error: 'That email address already belongs to a different account.' },
+        { status: 409 }
+      )
+    }
+
+    let existingUser: { id: string; email: string; name: string; password_hash: string; is_active: boolean } | null = emailMatch
+    if (!existingUser) {
+      const { data: supplierUsers, error: supplierUsersError } = await supabaseAdmin
+        .from('users')
+        .select('id, email, name, password_hash, is_active')
+        .eq('supplier_id', supplierId)
+        .eq('user_type', 'supplier')
+      if (supplierUsersError) throw supplierUsersError
+      if (supplierUsers && supplierUsers.length === 1) existingUser = supplierUsers[0]
+    }
 
     if (existingUser) {
       const { error: updateError } = await supabaseAdmin
